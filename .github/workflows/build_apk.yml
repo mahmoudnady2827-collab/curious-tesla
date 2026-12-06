@@ -23,7 +23,7 @@ jobs:
           java-version: '21'
 
       - name: Setup Flutter SDK
-        uses: flutter-actions/setup-flutter@v4
+        uses: flutter-actions/setup-flutter@v5
         with:
           version: ${{ env.FLUTTER_VERSION }}
           channel: "stable"
