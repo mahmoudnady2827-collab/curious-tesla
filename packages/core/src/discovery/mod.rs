@@ -29,9 +29,8 @@ pub const DEFAULT_DISCOVERY_TIMEOUT: Duration = Duration::from_millis(500);
 /// Capacity of the internal multicast event channel.
 const MULTICAST_CHANNEL_SIZE: usize = 64;
 
-/// How many hosts a subnet scan probes at once, matching the Flutter app's
-/// legacy HTTP discovery.
-const SCAN_CONCURRENCY: usize = 50;
+/// How many hosts a subnet scan probes at once for faster LAN discovery.
+const SCAN_CONCURRENCY: usize = 128;
 
 /// This device's TLS identity, sent as client certificate with every register
 /// request (client certificates are mandatory in HTTPS mode).

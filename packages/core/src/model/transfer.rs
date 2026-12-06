@@ -6,11 +6,11 @@ use std::pin::Pin;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
-/// Limit queued file read-ahead to 2 MiB per active stream.
-const FILE_CHANNEL_CAPACITY: usize = 4;
+/// Limit queued file read-ahead to 16 MiB per active stream to keep Wi-Fi TX saturated.
+const FILE_CHANNEL_CAPACITY: usize = 8;
 
-/// Buffer size used when reading a file into chunks.
-const READ_BUFFER_SIZE: usize = 512 * 1024;
+/// Buffer size used when reading a file into chunks (2 MiB reduces syscall and framing overhead).
+const READ_BUFFER_SIZE: usize = 2 * 1024 * 1024;
 
 /// A file's content as a stream of chunks, ending with an [`Err`] item when the
 /// file could not be read.

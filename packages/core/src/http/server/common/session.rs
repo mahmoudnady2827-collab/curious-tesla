@@ -3,7 +3,7 @@ use crate::model::transfer::FileDto;
 use std::collections::HashMap;
 use tokio_util::sync::CancellationToken;
 
-/// State of the single v2 upload session slot.
+/// State of a v2 upload session slot.
 pub(crate) enum SessionStateV2 {
     /// A prepare-upload request is waiting for the application's decision.
     Pending(PendingSessionV2),

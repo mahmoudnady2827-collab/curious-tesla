@@ -114,7 +114,7 @@ class _ProgressPageState extends State<ProgressPage> with Refena {
       }
 
       setState(() {
-        final receiveSession = ref.read(serverProvider)?.session;
+        final receiveSession = ref.notifier(serverProvider).getSession(widget.sessionId);
         if (receiveSession != null) {
           _files = receiveSession.files.values.map((f) => f.file).toList();
         } else {
@@ -137,7 +137,7 @@ class _ProgressPageState extends State<ProgressPage> with Refena {
   }
 
   void _exit({required bool closeSession}) async {
-    final receiveSession = ref.read(serverProvider.select((s) => s?.session));
+    final receiveSession = ref.notifier(serverProvider).getSession(widget.sessionId);
     final sendSession = ref.read(sendProvider)[widget.sessionId];
     final SessionStatus? status = receiveSession?.status ?? sendSession?.status;
     final keepSession = !closeSession && (status == SessionStatus.sending || status == SessionStatus.finishedWithErrors);
@@ -158,14 +158,14 @@ class _ProgressPageState extends State<ProgressPage> with Refena {
       false => true,
     };
     if (result) {
-      final receiveSession = ref.read(serverProvider)?.session;
+      final receiveSession = ref.notifier(serverProvider).getSession(widget.sessionId);
       final sendState = ref.read(sendProvider)[widget.sessionId];
 
       if (receiveSession != null) {
         if (receiveSession.status == SessionStatus.sending) {
-          ref.notifier(serverProvider).cancelSession();
+          ref.notifier(serverProvider).cancelSession(widget.sessionId);
         } else {
-          ref.notifier(serverProvider).closeSession();
+          ref.notifier(serverProvider).closeSession(widget.sessionId);
         }
       } else if (sendState != null) {
         if (sendState.status == SessionStatus.sending) {
@@ -199,9 +199,9 @@ class _ProgressPageState extends State<ProgressPage> with Refena {
       (prev, curr) => prev + ((transferNotifier.getProgress(sessionId: widget.sessionId, fileId: curr.id) * curr.size).round()),
     );
 
-    // No select: comparing the selected session runs the dart_mappable deep equality
-    // over the whole files map on every state change.
-    final receiveSession = ref.watch(serverProvider)?.session;
+    // Watch serverProvider so updates to any concurrent receive session trigger a rebuild.
+    ref.watch(serverProvider);
+    final receiveSession = ref.notifier(serverProvider).getSession(widget.sessionId);
     final sendSession = ref.watch(sendProvider)[widget.sessionId];
 
     final SessionState? commonSessionState = receiveSession ?? sendSession;

@@ -13,6 +13,7 @@ import 'package:localsend_app/util/ip_helper.dart';
 import 'package:localsend_app/widget/animations/initial_fade_transition.dart';
 import 'package:localsend_app/widget/column_list_view.dart';
 import 'package:localsend_app/widget/custom_icon_button.dart';
+import 'package:localsend_app/widget/dialogs/quick_connect_qr_dialog.dart';
 import 'package:localsend_app/widget/local_send_logo.dart';
 import 'package:localsend_app/widget/responsive_list_view.dart';
 import 'package:localsend_app/widget/rotating_widget.dart';
@@ -159,11 +160,28 @@ class _CornerButtons extends StatelessWidget {
               AnimatedOpacity(
                 opacity: showHistoryButton ? 1 : 0,
                 duration: const Duration(milliseconds: 200),
-                child: CustomIconButton(
-                  onPressed: () async {
-                    await context.push(() => const ReceiveHistoryPage());
-                  },
-                  child: const Icon(Icons.history),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Tooltip(
+                      message: 'Quick Connect QR',
+                      child: CustomIconButton(
+                        onPressed: () async {
+                          await showDialog(
+                            context: context,
+                            builder: (_) => const QuickConnectQrDialog(),
+                          );
+                        },
+                        child: const Icon(Icons.qr_code_2),
+                      ),
+                    ),
+                    CustomIconButton(
+                      onPressed: () async {
+                        await context.push(() => const ReceiveHistoryPage());
+                      },
+                      child: const Icon(Icons.history),
+                    ),
+                  ],
                 ),
               ),
             CustomIconButton(

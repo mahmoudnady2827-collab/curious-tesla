@@ -284,20 +284,27 @@ pub(crate) async fn prepare_upload(
     let session_id = Uuid::new_v4().to_string();
     let cancelled = CancellationToken::new();
 
-    // Claim the single session slot.
+    // Claim a session slot up to the configured concurrency limit.
     {
-        let mut slot = v2.session.lock().await;
-        if slot.is_some() {
+        let mut sessions = v2.sessions.lock().await;
+        let max_sessions = v2
+            .max_concurrent_sessions
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .max(1);
+        if sessions.len() >= max_sessions {
             return Err(AppError::Message(
                 StatusCode::CONFLICT,
                 "Blocked by another session".to_string(),
             ));
         }
-        *slot = Some(SessionStateV2::Pending(PendingSessionV2 {
-            session_id: session_id.clone(),
-            sender_ip: client_info.ip,
-            cancel: cancelled.clone(),
-        }));
+        sessions.insert(
+            session_id.clone(),
+            SessionStateV2::Pending(PendingSessionV2 {
+                session_id: session_id.clone(),
+                sender_ip: client_info.ip,
+                cancel: cancelled.clone(),
+            }),
+        );
     }
 
     // Frees the slot again if this request is aborted before a session is created.
@@ -371,12 +378,15 @@ pub(crate) async fn prepare_upload(
         .collect();
 
     {
-        let mut slot = v2.session.lock().await;
-        *slot = Some(SessionStateV2::Active(UploadSessionV2 {
-            session_id: session_id.clone(),
-            sender_ip: client_info.ip,
-            files,
-        }));
+        let mut sessions = v2.sessions.lock().await;
+        sessions.insert(
+            session_id.clone(),
+            SessionStateV2::Active(UploadSessionV2 {
+                session_id: session_id.clone(),
+                sender_ip: client_info.ip,
+                files,
+            }),
+        );
     }
     pending_guard.disarm();
 
@@ -413,11 +423,11 @@ pub(crate) async fn upload(
 
     // Validate the request and mark the file as in progress.
     let file_dto = {
-        let mut slot = v2.session.lock().await;
-        let Some(SessionStateV2::Active(session)) = slot.as_mut() else {
+        let mut sessions = v2.sessions.lock().await;
+        let Some(SessionStateV2::Active(session)) = sessions.get_mut(session_id.as_str()) else {
             return Err(invalid_token_error());
         };
-        if session.session_id != *session_id || session.sender_ip != client_info.ip {
+        if session.sender_ip != client_info.ip {
             return Err(invalid_token_error());
         }
         let Some(file) = session.files.get_mut(file_id) else {
@@ -498,22 +508,32 @@ pub(crate) async fn cancel(
     // ID yet (it is part of the response), so a cancel from the pending
     // sender's address is accepted without one.
     let pending_cancelled = {
-        let slot = v2.session.lock().await;
-        match slot.as_ref() {
-            Some(SessionStateV2::Pending(pending))
-                if pending.sender_ip == client_info.ip
-                    && session_id.is_none_or(|id| *id == pending.session_id) =>
-            {
-                tracing::info!(
-                    "Pending upload session cancelled by sender: {}",
-                    pending.session_id
-                );
-                // The waiting prepare-upload handler frees the slot and
-                // notifies the application.
-                pending.cancel.cancel();
-                true
-            }
-            _ => false,
+        let sessions = v2.sessions.lock().await;
+        let pending_match = match session_id {
+            Some(id) => match sessions.get(id.as_str()) {
+                Some(SessionStateV2::Pending(pending)) if pending.sender_ip == client_info.ip => {
+                    Some(pending)
+                }
+                _ => None,
+            },
+            None => sessions.values().find_map(|state| match state {
+                SessionStateV2::Pending(pending) if pending.sender_ip == client_info.ip => {
+                    Some(pending)
+                }
+                _ => None,
+            }),
+        };
+        if let Some(pending) = pending_match {
+            tracing::info!(
+                "Pending upload session cancelled by sender: {}",
+                pending.session_id
+            );
+            // The waiting prepare-upload handler frees the slot and
+            // notifies the application.
+            pending.cancel.cancel();
+            true
+        } else {
+            false
         }
     };
 
@@ -523,12 +543,10 @@ pub(crate) async fn cancel(
 
     if let Some(session_id) = session_id {
         let cancelled = {
-            let mut slot = v2.session.lock().await;
-            match slot.as_ref() {
-                Some(SessionStateV2::Active(session))
-                    if session.session_id == *session_id && session.sender_ip == client_info.ip =>
-                {
-                    *slot = None;
+            let mut sessions = v2.sessions.lock().await;
+            match sessions.get(session_id.as_str()) {
+                Some(SessionStateV2::Active(session)) if session.sender_ip == client_info.ip => {
+                    sessions.remove(session_id.as_str());
                     true
                 }
                 _ => false,
@@ -602,7 +620,7 @@ impl PendingSessionGuard {
     /// Frees the pending slot immediately.
     async fn clear(&mut self) {
         self.armed = false;
-        clear_pending_session(&self.v2).await;
+        clear_pending_session(&self.v2, &self.session_id).await;
     }
 }
 
@@ -614,7 +632,7 @@ impl Drop for PendingSessionGuard {
         let v2 = self.v2.clone();
         let session_id = std::mem::take(&mut self.session_id);
         tokio::spawn(async move {
-            clear_pending_session(&v2).await;
+            clear_pending_session(&v2, &session_id).await;
             // The application may still be waiting for a decision; tell it
             // that answering is pointless now.
             let _ = v2
@@ -625,10 +643,10 @@ impl Drop for PendingSessionGuard {
     }
 }
 
-async fn clear_pending_session(v2: &V2State) {
-    let mut slot = v2.session.lock().await;
-    if matches!(*slot, Some(SessionStateV2::Pending(_))) {
-        *slot = None;
+async fn clear_pending_session(v2: &V2State, session_id: &str) {
+    let mut sessions = v2.sessions.lock().await;
+    if matches!(sessions.get(session_id), Some(SessionStateV2::Pending(_))) {
+        sessions.remove(session_id);
     }
 }
 
@@ -685,13 +703,10 @@ const MAX_UPLOAD_ATTEMPTS: u8 = 3;
 /// with the same token; the session stays active in that case.
 async fn finalize_file(v2: &V2State, session_id: &str, file_id: &str, result: SaveResult) {
     let session_ended = {
-        let mut slot = v2.session.lock().await;
-        let Some(SessionStateV2::Active(session)) = slot.as_mut() else {
+        let mut sessions = v2.sessions.lock().await;
+        let Some(SessionStateV2::Active(session)) = sessions.get_mut(session_id) else {
             return;
         };
-        if session.session_id != session_id {
-            return;
-        }
         if let Some(file) = session.files.get_mut(file_id) {
             if file.status == FileStatusV2::InProgress {
                 file.status = match result {
@@ -705,7 +720,7 @@ async fn finalize_file(v2: &V2State, session_id: &str, file_id: &str, result: Sa
         }
         match session.is_complete() {
             true => {
-                *slot = None;
+                sessions.remove(session_id);
                 true
             }
             false => false,

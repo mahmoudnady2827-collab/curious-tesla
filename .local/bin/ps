@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# procps-compatible `ps` shim for Android PRoot, where /proc/uptime and most
+# /proc/PID dirs are hidden but /proc/[0-9]*/stat is readable for allowed PIDs.
+# Supports the invocation REA uses: ps -axo pid=,ppid=,pgid=,uid=,stat=,command=
+set -u
+
+want_pid=0; want_ppid=0; want_pgid=0; want_uid=0; want_stat=0; want_command=0
+want_all=0; cols=(); saw_o=0; header=1
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o|--format) saw_o=1; shift; IFS=',' read -r -a cols <<< "$1" ;;
+    -ax|-axo|-oax) saw_o=1; want_all=1; shift; [ $# -gt 0 ] && IFS=',' read -r -a cols <<< "$1" ;;
+    a|x|-a|-x) want_all=1 ;;
+    --no-headers) header=0 ;;
+    -h|--help) echo "usage: ps [-a|-x|-ax] [-o col,col,...]"; exit 0 ;;
+    *) ;;
+  esac
+  shift
+done
+
+for c in "${cols[@]:-}"; do
+  case "$c" in
+    pid) want_pid=1 ;; ppid) want_ppid=1 ;; pgid) want_pgid=1 ;;
+    uid) want_uid=1 ;; stat) want_stat=1 ;; command|cmd|args) want_command=1 ;;
+  esac
+done
+# REA passes an explicit -o list; when none parsed, default to its list.
+if [ $want_pid$want_ppid$want_pgid$want_uid$want_stat$want_command -eq 0 ]; then
+  want_pid=1; want_ppid=1; want_pgid=1; want_uid=1; want_stat=1; want_command=1
+fi
+
+line=""
+if [ $want_pid -eq 1 ]; then line+="PID "; fi
+if [ $want_ppid -eq 1 ]; then line+="PPID "; fi
+if [ $want_pgid -eq 1 ]; then line+="PGID "; fi
+if [ $want_uid -eq 1 ]; then line+="UID "; fi
+if [ $want_stat -eq 1 ]; then line+="STAT "; fi
+if [ $want_command -eq 1 ]; then line+="COMMAND "; fi
+if [ $header -eq 1 ]; then printf '%s\n' "${line% }"; fi
+
+self=$$
+shopt -s nullglob
+for d in /proc/[0-9]*; do
+  pid=${d#/proc/}
+  stat_line=$(cat "$d/stat" 2>/dev/null) || continue
+  # comm is inside parentheses and may contain spaces; split around it.
+  rest=${stat_line#*\(}
+  comm=${rest%%)*}
+  fields=${rest#*) }
+  # After the closing paren, field numbering restarts at 3 (state).
+  set -- $fields
+  state=$1; ppid=$2; pgrp=$3
+  uid=0
+  if [ -r "$d/status" ]; then
+    uid_line=$(grep -m1 '^Uid:' "$d/status" 2>/dev/null)
+    uid=${uid_line#Uid:}; uid=${uid%%	*}; set -- $uid; uid=${1:-0}
+  fi
+  cmd=$(cat "$d/cmdline" 2>/dev/null | tr '\0' ' ')
+  [ -n "$cmd" ] || cmd="[$comm]"
+  out=""
+  if [ $want_pid -eq 1 ]; then out+="$pid "; fi
+  if [ $want_ppid -eq 1 ]; then out+="$ppid "; fi
+  if [ $want_pgid -eq 1 ]; then out+="$pgrp "; fi
+  if [ $want_uid -eq 1 ]; then out+="$uid "; fi
+  if [ $want_stat -eq 1 ]; then out+="$state "; fi
+  if [ $want_command -eq 1 ]; then out+="$cmd "; fi
+  printf '%s\n' "${out% }"
+done

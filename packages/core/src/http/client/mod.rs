@@ -276,6 +276,9 @@ fn build_reqwest_client(
     let mut builder = reqwest::Client::builder()
         .tls_backend_preconfigured(tls_config)
         .tls_info(true)
+        .tcp_nodelay(true)
+        .pool_max_idle_per_host(16)
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
         // Peers are on the local network: never dial them through a system or
         // environment proxy. Proxied connections also lose the `TlsInfo`
         // response extension that the certificate checks below rely on (#3299).

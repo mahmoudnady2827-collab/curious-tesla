@@ -15,7 +15,7 @@ use localsend::http::state::ClientInfo;
 use localsend::model::discovery::DeviceType;
 use localsend::model::discovery::ProtocolType;
 use localsend::model::transfer::{FileContent, FileDto};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
@@ -114,7 +114,7 @@ pub enum RsServerEvent {
 pub struct RsHttpServer {
     instance: Arc<ServerInstance>,
     event_rx: Mutex<Option<mpsc::Receiver<ServerEventV2>>>,
-    pending_decision: Mutex<Option<(String, oneshot::Sender<PrepareUploadDecisionV2>)>>,
+    pending_decisions: Mutex<VecDeque<(String, oneshot::Sender<PrepareUploadDecisionV2>)>>,
     pending_uploads: Mutex<HashMap<(String, String), oneshot::Sender<FileUploadTarget>>>,
     web_event_rx: Mutex<Option<mpsc::Receiver<WebDownloadEvent>>>,
     pending_download_decisions: Mutex<HashMap<String, oneshot::Sender<bool>>>,
@@ -276,6 +276,9 @@ pub async fn start_server(
     )
     .await?;
 
+    // Allow multiple devices to send into the same session concurrently.
+    handle.set_max_concurrent_v2_sessions(16);
+
     let instance = Arc::new(ServerInstance {
         handle,
         stop_tx: Mutex::new(Some(stop_tx)),
@@ -285,7 +288,7 @@ pub async fn start_server(
     Ok(RsHttpServer {
         instance,
         event_rx: Mutex::new(Some(event_rx)),
-        pending_decision: Mutex::new(None),
+        pending_decisions: Mutex::new(VecDeque::new()),
         pending_uploads: Mutex::new(HashMap::new()),
         web_event_rx: Mutex::new(web_event_rx),
         pending_download_decisions: Mutex::new(HashMap::new()),
@@ -377,7 +380,10 @@ impl RsHttpServer {
                 files,
                 decision_tx,
             } => {
-                *self.pending_decision.lock().await = Some((session_id.clone(), decision_tx));
+                self.pending_decisions
+                    .lock()
+                    .await
+                    .push_back((session_id.clone(), decision_tx));
                 sink.add(RsServerEvent::PrepareUpload {
                     session_id,
                     ip: ip.to_string(),
@@ -414,14 +420,10 @@ impl RsHttpServer {
                     .is_ok()
             }
             ServerEventV2::PrepareUploadAborted { session_id } => {
-                // Drop the stale decision responder (the request already ended).
-                // A newer prepare-upload request may already hold the slot;
-                // only clear it if it still belongs to the aborted request.
+                // Drop only the aborted decision responder, preserving other concurrent peers.
                 {
-                    let mut pending = self.pending_decision.lock().await;
-                    if pending.as_ref().is_some_and(|(sid, _)| sid == &session_id) {
-                        *pending = None;
-                    }
+                    let mut pending = self.pending_decisions.lock().await;
+                    pending.retain(|(sid, _)| sid != &session_id);
                 }
                 sink.add(RsServerEvent::PrepareUploadAborted { session_id })
                     .is_ok()
@@ -490,7 +492,7 @@ impl RsHttpServer {
         &self,
         accepted_file_ids: Option<Vec<String>>,
     ) -> anyhow::Result<()> {
-        let Some((_, decision_tx)) = self.pending_decision.lock().await.take() else {
+        let Some((_, decision_tx)) = self.pending_decisions.lock().await.pop_front() else {
             return Err(anyhow::anyhow!("No pending prepare-upload request"));
         };
 

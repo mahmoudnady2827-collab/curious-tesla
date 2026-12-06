@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.database.Cursor
 import android.media.MediaScannerConnection
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
@@ -46,13 +47,33 @@ class MainActivity : FlutterActivity() {
     /// replay them through the regular plugin path.
     private val pendingShareIntents = mutableListOf<Intent>()
     private var shareIntentReady = false
+    private var methodChannel: MethodChannel? = null
+    private var pendingConnectUri: String? = null
+    private var connectUriReady = false
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var wifiLockRefCount = 0
 
     override fun onNewIntent(intent: Intent) {
+        val data = intent.data
+        if (intent.action == Intent.ACTION_VIEW && data != null && data.scheme == "localsend") {
+            val uriString = data.toString()
+            if (connectUriReady && methodChannel != null) {
+                methodChannel?.invokeMethod("onConnectUri", uriString)
+            } else {
+                pendingConnectUri = uriString
+            }
+            return
+        }
         if (!shareIntentReady && (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE)) {
             pendingShareIntents.add(intent)
             return
         }
         super.onNewIntent(intent)
+    }
+
+    override fun onDestroy() {
+        releaseAllWifiLocks()
+        super.onDestroy()
     }
 
     private fun onShareIntentReady() {
@@ -78,10 +99,12 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(
+        val channel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             CHANNEL
-        ).setMethodCallHandler { call, result ->
+        )
+        methodChannel = channel
+        channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "pickDirectory" -> {
                     pendingResult = result
@@ -138,6 +161,25 @@ class MainActivity : FlutterActivity() {
                         pendingPermissionResult = result
                         requestPermissions(arrayOf(PERMISSION_ACCESS_LOCAL_NETWORK), REQUEST_CODE_LOCAL_NETWORK)
                     }
+                }
+
+                "getInitialConnectUri" -> {
+                    connectUriReady = true
+                    val uriFromIntent = intent?.takeIf { it.action == Intent.ACTION_VIEW && it.data?.scheme == "localsend" }?.data?.toString()
+                    val uri = pendingConnectUri ?: uriFromIntent
+                    pendingConnectUri = null
+                    intent?.data = null
+                    result.success(uri)
+                }
+
+                "acquireWifiLock" -> {
+                    acquireHighPerfWifiLock()
+                    result.success(null)
+                }
+
+                "releaseWifiLock" -> {
+                    releaseHighPerfWifiLock()
+                    result.success(null)
                 }
 
                 else -> result.notImplemented()
@@ -513,6 +555,49 @@ class MainActivity : FlutterActivity() {
         intent.action = Intent.ACTION_VIEW
         intent.type = "image/*"
         startActivity(intent)
+    }
+
+    private fun acquireHighPerfWifiLock() {
+        try {
+            wifiLockRefCount++
+            if (wifiLock == null) {
+                val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+                @Suppress("DEPRECATION")
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wifiManager.createWifiLock(mode, "LocalSend:HighSpeedTransfer").apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wifiLock?.isHeld == false) {
+                wifiLock?.acquire()
+            }
+        } catch (_: Throwable) {
+            // Best-effort optimization; never fail transfers if Wi-Fi lock is unavailable.
+        }
+    }
+
+    private fun releaseHighPerfWifiLock() {
+        try {
+            if (wifiLockRefCount > 0) {
+                wifiLockRefCount--
+            }
+            if (wifiLockRefCount == 0 && wifiLock?.isHeld == true) {
+                wifiLock?.release()
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun releaseAllWifiLocks() {
+        try {
+            wifiLockRefCount = 0
+            if (wifiLock?.isHeld == true) {
+                wifiLock?.release()
+            }
+        } catch (_: Throwable) {}
     }
 }
 

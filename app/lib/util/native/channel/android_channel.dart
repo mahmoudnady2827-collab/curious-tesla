@@ -88,6 +88,46 @@ Future<void> openGallery() async {
   await _methodChannel.invokeMethod('openGallery');
 }
 
+/// Acquires a high-performance / low-latency Android Wi-Fi lock for faster transfers.
+Future<void> acquireWifiLockAndroid() async {
+  try {
+    await _methodChannel.invokeMethod('acquireWifiLock');
+  } catch (e) {
+    _logger.warning('Could not acquire Wi-Fi lock', e);
+  }
+}
+
+/// Releases a previously acquired Android Wi-Fi lock.
+Future<void> releaseWifiLockAndroid() async {
+  try {
+    await _methodChannel.invokeMethod('releaseWifiLock');
+  } catch (e) {
+    _logger.warning('Could not release Wi-Fi lock', e);
+  }
+}
+
+/// Returns a pending `localsend://connect?...` URI if the app was launched from a QR/deep link.
+Future<String?> getInitialConnectUriAndroid() async {
+  try {
+    return await _methodChannel.invokeMethod<String>('getInitialConnectUri');
+  } catch (e) {
+    _logger.warning('Could not read initial connect URI', e);
+    return null;
+  }
+}
+
+/// Registers a listener for `localsend://connect?...` URIs arriving while the app is open.
+void setConnectUriHandlerAndroid(void Function(String uri) onUri) {
+  _methodChannel.setMethodCallHandler((call) async {
+    if (call.method == 'onConnectUri') {
+      final uri = call.arguments as String?;
+      if (uri != null && uri.isNotEmpty) {
+        onUri(uri);
+      }
+    }
+  });
+}
+
 @MappableClass()
 class PickDirectoryResult with PickDirectoryResultMappable {
   final String directoryUri;

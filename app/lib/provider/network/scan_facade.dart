@@ -28,7 +28,7 @@ class StartSmartScan extends AsyncGlobalAction {
             interfaces: networkInterfaces,
             port: settings.port,
             https: settings.https,
-            grace: const Duration(seconds: 1),
+            grace: const Duration(milliseconds: 350),
           ),
         );
   }

@@ -15,6 +15,7 @@ import 'package:localsend_app/pages/whats_new_page.dart';
 import 'package:localsend_app/provider/animation_provider.dart';
 import 'package:localsend_app/provider/app_arguments_provider.dart';
 import 'package:localsend_app/provider/device_info_provider.dart';
+import 'package:localsend_app/provider/local_ip_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
 import 'package:localsend_app/provider/network/server/server_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/signaling_provider.dart';
@@ -40,6 +41,7 @@ import 'package:localsend_app/util/native/macos_channel.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/util/native/tray_helper.dart';
 import 'package:localsend_app/util/notification_strings.dart';
+import 'package:localsend_app/util/quick_connect.dart';
 import 'package:localsend_app/util/ui/dynamic_colors.dart';
 import 'package:localsend_app/util/ui/snackbar.dart';
 import 'package:localsend_app/widget/dialogs/local_network_dialog.dart';
@@ -313,6 +315,18 @@ Future<void> postInit(BuildContext context, Ref ref, bool appStart) async {
     }
   }
 
+  if (checkPlatform([TargetPlatform.android])) {
+    setConnectUriHandlerAndroid((uri) {
+      // ignore: discarded_futures
+      _handleConnectUri(context, ref, uri);
+    });
+    final initialConnectUri = await getInitialConnectUriAndroid();
+    if (initialConnectUri != null && context.mounted) {
+      // ignore: unawaited_futures
+      _handleConnectUri(context, ref, initialConnectUri);
+    }
+  }
+
   if (appStart && !hasInitialShare && (checkPlatformWithGallery() || checkPlatformCanReceiveShareIntent())) {
     // Clear cache on every app start.
     // If we received a share intent, then don't clear it, otherwise the shared file will be lost.
@@ -388,6 +402,34 @@ class _HandleAppStartArgumentsAction extends AsyncGlobalAction {
     final filesAdded = await ref.redux(selectedSendingFilesProvider).dispatchAsyncTakeResult(LoadSelectionFromArgsAction(args));
     if (filesAdded) {
       ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.send));
+    }
+  }
+}
+
+Future<void> _handleConnectUri(BuildContext context, Ref ref, String rawUri) async {
+  try {
+    final settings = ref.read(settingsProvider);
+    final localIps = ref.read(localIpProvider).localIps;
+    final device = await tryConnectFromRawInput(
+      ref: ref,
+      rawInput: rawUri,
+      localIps: localIps,
+      defaultPort: settings.port,
+      defaultHttps: settings.https,
+    );
+    if (device == null) {
+      return;
+    }
+    ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.send));
+    final activeContext = context.mounted ? context : Routerino.context;
+    if (activeContext.mounted) {
+      activeContext.showSnackBar('${device.alias} (${device.ip})');
+    }
+  } catch (e) {
+    _logger.warning('Failed to connect from quick connect URI', e);
+    final activeContext = context.mounted ? context : Routerino.context;
+    if (activeContext.mounted) {
+      activeContext.showSnackBar(e.toString());
     }
   }
 }

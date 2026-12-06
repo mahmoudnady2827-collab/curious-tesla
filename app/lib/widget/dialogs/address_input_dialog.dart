@@ -1,19 +1,14 @@
-import 'dart:async';
-
 import 'package:collection/collection.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:localsend_app/config/theme.dart';
 import 'package:localsend_app/gen/strings.g.dart';
-import 'package:localsend_app/provider/device_info_provider.dart';
-import 'package:localsend_app/provider/http_provider.dart';
 import 'package:localsend_app/provider/last_devices.provider.dart';
 import 'package:localsend_app/provider/local_ip_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
+import 'package:localsend_app/util/quick_connect.dart';
 import 'package:localsend_app/widget/dialogs/error_dialog.dart';
 import 'package:localsend_isolates/model/device.dart';
-import 'package:localsend_isolates/rust/api/model.dart';
-import 'package:localsend_isolates/util/rust.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:routerino/routerino.dart';
 
@@ -47,67 +42,54 @@ class _AddressInputDialogState extends State<AddressInputDialog> with Refena {
   String? _error;
 
   Future<void> _submit(List<String> localIps, int port, [String? candidate]) async {
-    final List<String> candidates;
     final String input = _input.trim();
+    final allLocalIps = ref.read(localIpProvider).localIps;
+    final settings = ref.read(settingsProvider);
+
+    final ParsedQuickConnectTarget? target;
     if (candidate != null) {
-      candidates = [candidate];
-    } else if (_mode == _InputMode.ip) {
-      candidates = [input];
+      target = ParsedQuickConnectTarget(candidateIps: [candidate], port: port);
+    } else if (_mode == _InputMode.hashtag &&
+        !input.startsWith('localsend://') &&
+        !input.startsWith('http://') &&
+        !input.startsWith('https://')) {
+      target = ParsedQuickConnectTarget(
+        candidateIps: localIps.map((ip) => '${ip.ipPrefix}.$input').toList(),
+      );
     } else {
-      candidates = localIps.map((ip) => '${ip.ipPrefix}.$input').toList();
+      target = parseQuickConnectInput(input, localIps: allLocalIps);
+    }
+
+    if (target == null || target.candidateIps.isEmpty) {
+      setState(() {
+        _error = 'Invalid address or link';
+      });
+      return;
     }
 
     setState(() {
       _fetching = true;
+      _error = null;
     });
 
-    final https = ref.read(settingsProvider).https;
-
-    final deviceCompleter = Completer<void>();
     Device? foundDevice;
     String? error;
-
-    final payload = ref.read(deviceFullInfoProvider).toRegisterDto();
-
-    final List<Future<void>> futures = [
-      for (final ip in candidates)
-        () async {
-          try {
-            final response = await ref
-                .read(httpProvider)
-                .discovery
-                .register(
-                  protocol: https ? ProtocolType.https : ProtocolType.http,
-                  ip: ip,
-                  port: port,
-                  payload: payload,
-                );
-
-            foundDevice = response.body.toDevice(ip, port, https);
-            deviceCompleter.complete();
-          } catch (e) {
-            error = e.toString();
-            rethrow;
-          }
-        }(),
-    ];
-
-    // Wait until,
-    // - a device is found
-    // - all candidates are checked
     try {
-      await Future.any([
-        deviceCompleter.future,
-        Future.wait(futures),
-      ]);
-    } catch (_) {}
+      foundDevice = await connectToQuickTarget(
+        ref: ref,
+        target: target,
+        defaultPort: port,
+        defaultHttps: settings.https,
+      );
+    } catch (e) {
+      error = e.toString();
+    }
 
     if (!mounted) {
       return;
     }
 
     if (foundDevice != null) {
-      ref.redux(lastDevicesProvider).dispatch(AddLastDeviceAction(foundDevice!));
       context.pop(foundDevice);
     } else {
       setState(() {

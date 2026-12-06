@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/model/cross_file.dart';
+import 'package:localsend_app/model/state/server/receive_session_state.dart';
 import 'package:localsend_app/model/state/server/server_state.dart';
 import 'package:localsend_app/model/state/server/web_share_state.dart';
 import 'package:localsend_app/provider/network/server/controller/receive_controller.dart';
@@ -228,6 +229,7 @@ class ServerService extends Notifier<ServerState?> {
 
   Future<void> stopServer() async {
     _logger.info('Stopping server...');
+    _receiveController.clearAllSessions();
     await _subscription?.cancel();
     _subscription = null;
     await ref.redux(parentIsolateProvider).dispatchAsync(IsolateHttpServerStopAction());
@@ -268,14 +270,19 @@ class ServerService extends Notifier<ServerState?> {
     _receiveController.setSessionSaveToGallery(saveToGallery);
   }
 
+  /// Returns the receive session for [sessionId], if active.
+  ReceiveSessionState? getSession(String sessionId) {
+    return _receiveController.getSession(sessionId);
+  }
+
   /// In addition to [closeSession], this method also cancels incoming requests.
-  void cancelSession() {
-    _receiveController.cancelSession();
+  void cancelSession([String? sessionId]) {
+    _receiveController.cancelSession(sessionId);
   }
 
   /// Clears the session.
-  void closeSession() {
-    _receiveController.closeSession();
+  void closeSession([String? sessionId]) {
+    _receiveController.closeSession(sessionId);
   }
 
   /// Restarts the server with web download (the download API) enabled for [files].

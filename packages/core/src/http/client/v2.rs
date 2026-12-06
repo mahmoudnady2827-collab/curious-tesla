@@ -50,6 +50,10 @@ impl LsHttpClientV2 {
             .use_rustls_tls()
             .danger_accept_invalid_certs(true)
             .tls_info(true)
+            .http1_only()
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(16)
+            .pool_idle_timeout(std::time::Duration::from_secs(90))
             // Same as `create_reqwest_client`: peers are local, never proxy
             // and never redirect.
             .no_proxy()

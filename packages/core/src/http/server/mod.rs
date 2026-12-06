@@ -25,10 +25,12 @@ use hyper_util::rt::TokioIo;
 use lru::LruCache;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use std::collections::HashMap;
 use std::fmt::Debug;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::ops::Deref;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, Mutex};
@@ -61,8 +63,12 @@ pub(crate) struct V2State {
     /// Channel on which server events are emitted to the application.
     pub(crate) event_tx: mpsc::Sender<ServerEventV2>,
 
-    /// The single upload session slot. Only one session can be active at a time.
-    pub(crate) session: Mutex<Option<SessionStateV2>>,
+    /// Active and pending v2 upload sessions, keyed by session ID.
+    pub(crate) sessions: Mutex<HashMap<String, SessionStateV2>>,
+
+    /// Maximum number of concurrent v2 sessions allowed (defaults to 1 for
+    /// strict protocol compatibility unless raised by the host application).
+    pub(crate) max_concurrent_sessions: AtomicUsize,
 
     /// Maps client IPs to the number of failed PIN attempts.
     pub(crate) pin_attempts: Mutex<LruCache<IpAddr, u32>>,
@@ -104,7 +110,8 @@ impl AppState {
                 pin: config.pin,
                 verify_checksums: config.verify_checksums,
                 event_tx: config.event_tx,
-                session: Mutex::new(None),
+                sessions: Mutex::new(HashMap::new()),
+                max_concurrent_sessions: AtomicUsize::new(1),
                 pin_attempts: Mutex::new(LruCache::new(NonZeroUsize::new(200).unwrap())),
             })
         });
@@ -189,6 +196,14 @@ impl ServerHandle {
         }
     }
 
+    /// Sets how many v2 upload sessions may run concurrently (at least 1).
+    pub fn set_max_concurrent_v2_sessions(&self, max: usize) {
+        if let Some(v2) = &self.v2 {
+            v2.max_concurrent_sessions
+                .store(max.max(1), Ordering::Relaxed);
+        }
+    }
+
     /// Cancels the active v2 upload session if it matches `session_id`,
     /// e.g. because the user aborted the transfer on the receiving side.
     ///
@@ -202,12 +217,9 @@ impl ServerHandle {
         let Some(v2) = &self.v2 else {
             return false;
         };
-        let mut slot = v2.session.lock().await;
-        match slot.as_ref() {
-            Some(SessionStateV2::Active(session)) if session.session_id == session_id => {
-                *slot = None;
-                true
-            }
+        let mut sessions = v2.sessions.lock().await;
+        match sessions.get(session_id) {
+            Some(SessionStateV2::Active(_)) => sessions.remove(session_id).is_some(),
             _ => false,
         }
     }
@@ -408,9 +420,12 @@ async fn start_server_with_listener(
             Ok(accepted) => {
                 accept_backoff = ACCEPT_BACKOFF_MIN;
                 accept_failures = 0;
-                // Disable Nagle: it delays small responses (reqwest already does this on the client side).
+                // Disable Nagle and hint large socket buffers for high-throughput LAN transfers.
                 let _ = accepted.0.set_nodelay(true);
-                let _ = socket2::SockRef::from(&accepted.0).set_tcp_keepalive(&TCP_KEEPALIVE);
+                let sock_ref = socket2::SockRef::from(&accepted.0);
+                let _ = sock_ref.set_tcp_keepalive(&TCP_KEEPALIVE);
+                let _ = sock_ref.set_recv_buffer_size(2 * 1024 * 1024);
+                let _ = sock_ref.set_send_buffer_size(2 * 1024 * 1024);
                 accepted
             }
             // Accepting fails for two kinds of reasons that say nothing about

@@ -14,6 +14,7 @@ import 'package:localsend_app/provider/http_provider.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/util/message_preview.dart';
+import 'package:localsend_app/util/native/transfer_wifi_lock.dart';
 import 'package:localsend_app/widget/dialogs/pin_dialog.dart';
 import 'package:localsend_isolates/isolate.dart';
 import 'package:localsend_isolates/model/device.dart';
@@ -477,9 +478,11 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
       ),
     );
 
-    // Keep the process alive for the whole transfer. Started here, while the app is still in the
-    // foreground, because Android 12+ rejects starting a foreground service from the background.
+    // Keep the process alive and Wi-Fi at full performance for the whole transfer.
+    // Started here, while the app is still in the foreground, because Android 12+
+    // rejects starting a foreground service from the background.
     TransferNotification.start(sessionId: sessionId, receiving: false);
+    TransferWifiLock.acquire(sessionId);
 
     await _sendLoop(sessionId, sendingFiles);
   }
@@ -551,6 +554,10 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
       state: (s) => s?.copyWith(startTime: DateTime.now().millisecondsSinceEpoch),
     );
 
+    if (isRetry) {
+      TransferWifiLock.acquire(sessionId);
+    }
+
     await _sendFiles(
       sessionId: sessionId,
       files: files.values.toList(),
@@ -567,6 +574,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
 
     // The transfer is over, the process no longer needs to be kept alive for it.
     TransferNotification.stop(sessionId);
+    TransferWifiLock.release(sessionId);
 
     if (state[sessionId]!.status != SessionStatus.sending) {
       _logger.info('Transfer was canceled.');
@@ -629,6 +637,10 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
           }),
         ),
       );
+    }
+
+    if (isRetry) {
+      TransferWifiLock.acquire(sessionId);
     }
 
     await _sendFiles(
@@ -809,6 +821,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
       return;
     }
     TransferNotification.stop(sessionId);
+    TransferWifiLock.release(sessionId);
     _cancelRunningRequests(sessionState);
 
     state = state.updateSession(
@@ -842,6 +855,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
       return;
     }
     TransferNotification.stop(sessionId);
+    TransferWifiLock.release(sessionId);
     _hashCancelTokens.remove(sessionId)?.cancel();
     _prepareUploadCancelTokens.remove(sessionId)?.cancel();
     state = state.removeSession(ref, sessionId);
@@ -854,6 +868,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
   void clearAllSessions() {
     for (final sessionId in state.keys) {
       TransferNotification.stop(sessionId);
+      TransferWifiLock.release(sessionId);
     }
     for (final cancelToken in _hashCancelTokens.values) {
       cancelToken.cancel();

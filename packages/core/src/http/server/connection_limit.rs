@@ -6,12 +6,11 @@ use std::sync::{Arc, Mutex};
 
 /// How many connections are served at once. Protects the descriptors of the
 /// process (which the application shares) against many peers together.
-pub(crate) const MAX_CONNECTIONS: usize = 64;
+pub(crate) const MAX_CONNECTIONS: usize = 128;
 
 /// How many connections a single peer may hold, so that one peer cannot take
-/// every slot. Real peers use a few: a sender uploads two files in parallel
-/// and browsers open up to six connections per host.
-pub(crate) const MAX_CONNECTIONS_PER_IP: usize = 8;
+/// every slot. Higher concurrency allows parallel uploads and multi-device sessions.
+pub(crate) const MAX_CONNECTIONS_PER_IP: usize = 24;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum LimitReached {

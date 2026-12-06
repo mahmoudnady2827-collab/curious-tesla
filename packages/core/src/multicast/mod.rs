@@ -40,12 +40,13 @@ pub const DEFAULT_PORT: u16 = 53317;
 
 /// Delays before each message of an announcement burst.
 ///
-/// A single datagram is easily lost and devices that just joined the network
-/// may not be ready to answer yet, so an announcement is repeated.
-const ANNOUNCE_DELAYS: [Duration; 3] = [
-    Duration::from_millis(100),
-    Duration::from_millis(500),
-    Duration::from_millis(2000),
+/// The first datagram goes out immediately for instant discovery, followed by
+/// retries in case a packet is dropped or a peer just joined the network.
+const ANNOUNCE_DELAYS: [Duration; 4] = [
+    Duration::from_millis(0),
+    Duration::from_millis(150),
+    Duration::from_millis(600),
+    Duration::from_millis(1800),
 ];
 
 /// The largest datagram that is read at once. Announcements are far smaller;

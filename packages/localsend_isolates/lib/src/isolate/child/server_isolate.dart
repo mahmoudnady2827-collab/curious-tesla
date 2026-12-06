@@ -378,11 +378,12 @@ class _ReceiveSession {
   _ReceiveSession(this.config);
 }
 
-/// Holds the active receive session, set when a prepare-upload request is accepted.
+/// Holds active receive sessions keyed by session ID, allowing multiple devices
+/// to transfer into this receiver concurrently.
 final _receiveSessionProvider = Provider((ref) => _ReceiveSessionHolder());
 
 class _ReceiveSessionHolder {
-  _ReceiveSession? session;
+  final Map<String, _ReceiveSession> sessions = {};
 }
 
 Future<void> setupHttpServerIsolate(
@@ -463,9 +464,6 @@ Future<void> setupHttpServerIsolate(
                 case RsServerEvent_Register(:final ip, :final info):
                   emit(HttpServerRegisterEvent(ip: ip, info: info));
                 case RsServerEvent_PrepareUpload(:final sessionId, :final ip, :final info, :final senderFingerprint, :final files):
-                  // The Rust server is the authority on the single-session
-                  // invariant: a new request means the old session is over.
-                  holder.session = null;
                   emit(
                     HttpServerPrepareUploadEvent(
                       sessionId: sessionId,
@@ -476,9 +474,9 @@ Future<void> setupHttpServerIsolate(
                     ),
                   );
                 case RsServerEvent_FileUpload(:final sessionId, :final fileId, :final file):
-                  final session = holder.session;
-                  if (session == null || session.config.sessionId != sessionId || !session.config.fileNameMap.containsKey(fileId)) {
-                    _logger.warning('Rejecting upload of file $fileId: no matching active session');
+                  final session = holder.sessions[sessionId];
+                  if (session == null || !session.config.fileNameMap.containsKey(fileId)) {
+                    _logger.warning('Rejecting upload of file $fileId: no matching active session ($sessionId)');
                     // Reject the upload (and any further ones) by cancelling the session.
                     unawaited(ref.read(httpServerProvider).cancelSession(sessionId: sessionId));
                     break;
@@ -510,9 +508,7 @@ Future<void> setupHttpServerIsolate(
                     );
                   });
                 case RsServerEvent_SessionEnd(:final sessionId, :final reason):
-                  if (holder.session?.config.sessionId == sessionId) {
-                    holder.session = null;
-                  }
+                  holder.sessions.remove(sessionId);
                   emit(
                     HttpServerSessionEndEvent(
                       sessionId: sessionId,
@@ -551,12 +547,12 @@ Future<void> setupHttpServerIsolate(
                 case RsServerEvent_Show(:final args):
                   emit(HttpServerShowEvent(args: args));
                 case RsServerEvent_ListenerFailed(:final error):
-                  ref.read(_receiveSessionProvider).session = null;
+                  ref.read(_receiveSessionProvider).sessions.clear();
                   emit(HttpServerListenerFailedEvent(error: error));
               }
             }
           } finally {
-            ref.read(_receiveSessionProvider).session = null;
+            ref.read(_receiveSessionProvider).sessions.clear();
             sendToMain(
               IsolateTaskStreamResult.done(
                 id: task.id,
@@ -565,7 +561,7 @@ Future<void> setupHttpServerIsolate(
           }
           return;
         case HttpServerStopTask _:
-          ref.read(_receiveSessionProvider).session = null;
+          ref.read(_receiveSessionProvider).sessions.clear();
           await ref.read(httpServerProvider).stop();
           sendToMain(
             IsolateTaskStreamResult.done(
@@ -577,14 +573,13 @@ Future<void> setupHttpServerIsolate(
           final config = decisionTask.config;
           // An empty fileNameMap accepts nothing: the Rust server responds
           // with 204 and creates no session.
-          ref.read(_receiveSessionProvider).session = config == null || config.fileNameMap.isEmpty ? null : _ReceiveSession(config);
+          if (config != null && config.fileNameMap.isNotEmpty) {
+            ref.read(_receiveSessionProvider).sessions[config.sessionId] = _ReceiveSession(config);
+          }
           await ref.read(httpServerProvider).respondPrepareUpload(acceptedFileIds: config?.fileNameMap.keys.toList());
           return;
         case HttpServerCancelSessionTask cancelTask:
-          final holder = ref.read(_receiveSessionProvider);
-          if (holder.session?.config.sessionId == cancelTask.sessionId) {
-            holder.session = null;
-          }
+          ref.read(_receiveSessionProvider).sessions.remove(cancelTask.sessionId);
           await ref.read(httpServerProvider).cancelSession(sessionId: cancelTask.sessionId);
           return;
         case HttpServerPrepareDownloadDecisionTask decisionTask:

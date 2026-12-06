@@ -8,11 +8,11 @@ use std::path::PathBuf;
 use tokio::sync::{mpsc, oneshot};
 
 /// Channel capacity for file upload chunks (provides backpressure).
-const UPLOAD_CHANNEL_CAPACITY: usize = 16;
+const UPLOAD_CHANNEL_CAPACITY: usize = 32;
 
-/// Size of the write buffer that coalesces incoming body chunks (typically one
-/// TLS record, ~16 KiB) into larger file writes.
-const WRITE_BUFFER_SIZE: usize = 512 * 1024;
+/// Size of the write buffer that coalesces incoming body chunks into large
+/// sequential writes, reducing syscall and Android SAF overhead.
+const WRITE_BUFFER_SIZE: usize = 2 * 1024 * 1024;
 
 /// Where the content of an uploaded file should go, decided by the application.
 #[derive(Debug)]
