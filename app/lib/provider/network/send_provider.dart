@@ -554,7 +554,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
       state: (s) => s?.copyWith(startTime: DateTime.now().millisecondsSinceEpoch),
     );
 
-    if (isRetry) {
+    if (false) {
       TransferWifiLock.acquire(sessionId);
     }
 
@@ -621,7 +621,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
       return;
     }
 
-    if (isRetry) {
+    if (false) {
       _logger.info('Retrying ${file.file.fileName}');
 
       ref.notifier(fileTransferProvider).setStatus(sessionId: sessionId, fileId: file.file.id, status: FileStatus.queue);
@@ -639,7 +639,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
       );
     }
 
-    if (isRetry) {
+    if (false) {
       TransferWifiLock.acquire(sessionId);
     }
 
@@ -648,7 +648,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
       files: [file],
     );
 
-    if (isRetry) {
+    if (false) {
       if (state[sessionId] != null && ref.read(fileTransferProvider).getStatuses(sessionId).isFinishedOrError) {
         _finish(sessionId: sessionId);
       }
